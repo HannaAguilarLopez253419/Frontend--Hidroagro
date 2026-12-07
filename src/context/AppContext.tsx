@@ -1,15 +1,16 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   DEMO_PARCELS,
   DEMO_RAIN_EVENTS,
   DEMO_USERS,
   runDemoSimulationPreview,
 } from '../data/demoData';
-import { isApiConfigured } from '../services/api';
+import { hydroApi, isApiConfigured, TOKEN_STORAGE_KEY } from '../services/api';
 import type { Parcel, RainEvent, SimulationResult, UserAccount, UserRole } from '../types/hydro';
 
 interface AppContextValue {
   apiConnected: boolean;
+  authLoading: boolean;
   currentUser: UserAccount | null;
   users: UserAccount[];
   parcels: Parcel[];
@@ -18,12 +19,14 @@ interface AppContextValue {
   rainEvents: RainEvent[];
   simulations: SimulationResult[];
   activeSimulation: SimulationResult;
+  login: (email: string, password: string) => Promise<void>;
   loginAsDemoRole: (rol: UserRole, email?: string) => void;
-  logout: () => void;
+  logout: () => Promise<void>;
+  refreshParcels: () => Promise<void>;
   setActiveParcelId: (id: string) => void;
-  addParcel: (parcel: Parcel) => void;
-  updateParcel: (parcel: Parcel, changeNote?: string) => void;
-  deleteParcel: (id: string) => void;
+  addParcel: (parcel: Parcel) => Promise<void>;
+  updateParcel: (parcel: Parcel, changeNote?: string) => Promise<void>;
+  deleteParcel: (id: string) => Promise<void>;
   addRainEvent: (event: RainEvent) => void;
   addSimulation: (sim: SimulationResult) => void;
   setActiveSimulationId: (id: string) => void;
@@ -35,11 +38,7 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [users, setUsers] = useState<UserAccount[]>(DEMO_USERS);
-  const [currentUser, setCurrentUser] = useState<UserAccount | null>(DEMO_USERS[0]);
-  const [parcels, setParcels] = useState<Parcel[]>(DEMO_PARCELS);
-  const [activeParcelId, setActiveParcelId] = useState<string>(DEMO_PARCELS[0].id);
-  const [rainEvents, setRainEvents] = useState<RainEvent[]>(DEMO_RAIN_EVENTS);
+  const apiConnected = isApiConfigured();
 
   const initialSim = useMemo(
     () =>
@@ -52,11 +51,78 @@ export function AppProvider({ children }: { children: ReactNode }) {
     []
   );
 
-  const [simulations, setSimulations] = useState<SimulationResult[]>([initialSim]);
-  const [activeSimulationId, setActiveSimulationId] = useState<string>(initialSim.id ?? 'sim-0');
+  const [authLoading, setAuthLoading] = useState<boolean>(
+    () => apiConnected && Boolean(localStorage.getItem(TOKEN_STORAGE_KEY))
+  );
+  const [users, setUsers] = useState<UserAccount[]>(apiConnected ? [] : DEMO_USERS);
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(
+    apiConnected ? null : DEMO_USERS[0]
+  );
+  const [parcels, setParcels] = useState<Parcel[]>(apiConnected ? [] : DEMO_PARCELS);
+  const [activeParcelId, setActiveParcelId] = useState<string>(
+    apiConnected ? '' : DEMO_PARCELS[0].id
+  );
+  const [rainEvents, setRainEvents] = useState<RainEvent[]>(apiConnected ? [] : DEMO_RAIN_EVENTS);
+  const [simulations, setSimulations] = useState<SimulationResult[]>(
+    apiConnected ? [] : [initialSim]
+  );
+  const [activeSimulationId, setActiveSimulationId] = useState<string>(
+    apiConnected ? '' : (initialSim.id ?? 'sim-0')
+  );
+
+  const loadBackendData = useCallback(async () => {
+    const [loadedParcels, loadedSims] = await Promise.all([
+      hydroApi.listParcels(),
+      hydroApi.listSimulations().catch(() => [] as SimulationResult[]),
+    ]);
+    setParcels(loadedParcels);
+    if (loadedParcels.length > 0) {
+      setActiveParcelId((prev) =>
+        loadedParcels.some((p) => p.id === prev) ? prev : loadedParcels[0].id
+      );
+    } else {
+      setActiveParcelId('');
+    }
+    setSimulations(loadedSims);
+    if (loadedSims.length > 0 && loadedSims[0].id) {
+      setActiveSimulationId(loadedSims[0].id);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!apiConnected) return;
+    const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (!token) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const me = await hydroApi.getMe();
+        if (cancelled) return;
+        setCurrentUser(me);
+        await loadBackendData();
+      } catch {
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+        if (!cancelled) {
+          setCurrentUser(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setAuthLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [apiConnected, loadBackendData]);
 
   const activeParcel = useMemo(
-    () => parcels.find((p) => p.id === activeParcelId) ?? parcels[0],
+    () => parcels.find((p) => p.id === activeParcelId) ?? parcels[0] ?? DEMO_PARCELS[0],
     [parcels, activeParcelId]
   );
 
@@ -64,11 +130,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () =>
       simulations.find((s) => s.id === activeSimulationId) ??
       simulations.find((s) => s.parcela_id === activeParcel.id) ??
-      simulations[0],
-    [simulations, activeSimulationId, activeParcel.id]
+      simulations[0] ??
+      initialSim,
+    [simulations, activeSimulationId, activeParcel.id, initialSim]
   );
 
+  const login = async (email: string, password: string) => {
+    const data = await hydroApi.login(email, password);
+    setCurrentUser(data.usuario);
+    await loadBackendData();
+  };
+
   const loginAsDemoRole = (rol: UserRole, email?: string) => {
+    if (apiConnected) return;
     const found =
       users.find((u) => (email ? u.email.toLowerCase() === email.toLowerCase() : u.rol === rol)) ??
       users.find((u) => u.rol === rol) ??
@@ -76,14 +150,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setCurrentUser(found);
   };
 
-  const logout = () => setCurrentUser(null);
+  const logout = async () => {
+    if (apiConnected) {
+      await hydroApi.logout();
+      setParcels([]);
+      setSimulations([]);
+      setActiveParcelId('');
+      setActiveSimulationId('');
+    }
+    setCurrentUser(null);
+  };
 
-  const addParcel = (parcel: Parcel) => {
+  const refreshParcels = async () => {
+    if (!apiConnected) return;
+    await loadBackendData();
+  };
+
+  const addParcel = async (parcel: Parcel) => {
+    if (apiConnected) {
+      const created = await hydroApi.createParcel(parcel);
+      setParcels((prev) => [created, ...prev]);
+      setActiveParcelId(created.id);
+      return;
+    }
     setParcels((prev) => [parcel, ...prev]);
     setActiveParcelId(parcel.id);
   };
 
-  const updateParcel = (parcel: Parcel, changeNote?: string) => {
+  const updateParcel = async (parcel: Parcel, changeNote?: string) => {
+    if (apiConnected) {
+      const updated = await hydroApi.updateParcel(parcel.id, parcel);
+      setParcels((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      return;
+    }
     const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
     const updated: Parcel = {
       ...parcel,
@@ -103,11 +202,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setParcels((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
   };
 
-  const deleteParcel = (id: string) => {
+  const deleteParcel = async (id: string) => {
+    if (apiConnected) {
+      await hydroApi.deleteParcel(id);
+    }
     setParcels((prev) => {
       const next = prev.filter((p) => p.id !== id);
       if (next.length > 0 && activeParcelId === id) {
         setActiveParcelId(next[0].id);
+      } else if (next.length === 0) {
+        setActiveParcelId('');
       }
       return next;
     });
@@ -118,9 +222,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const addSimulation = (sim: SimulationResult) => {
-    const withId = { ...sim, id: sim.id ?? `sim-${Date.now()}` };
+    const withId = apiConnected ? sim : { ...sim, id: sim.id ?? `sim-${Date.now()}` };
     setSimulations((prev) => [withId, ...prev]);
-    setActiveSimulationId(withId.id!);
+    if (withId.id) {
+      setActiveSimulationId(withId.id);
+    }
   };
 
   const addUser = (user: UserAccount) => setUsers((prev) => [user, ...prev]);
@@ -134,7 +240,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   return (
     <AppContext.Provider
       value={{
-        apiConnected: isApiConfigured(),
+        apiConnected,
+        authLoading,
         currentUser,
         users,
         parcels,
@@ -143,8 +250,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         rainEvents,
         simulations,
         activeSimulation,
+        login,
         loginAsDemoRole,
         logout,
+        refreshParcels,
         setActiveParcelId,
         addParcel,
         updateParcel,

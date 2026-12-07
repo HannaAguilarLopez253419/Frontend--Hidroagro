@@ -1,7 +1,7 @@
 import { Download, FileText } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { VARIABLES_MAPA } from '../data/constants';
-import { hydroApi } from '../services/api';
+import { hydroApi, isApiConfigured } from '../services/api';
 import type { MapVariable, Model3DData } from '../types/hydro';
 
 interface MapPreviewCardProps {
@@ -39,11 +39,49 @@ export function MapPreviewCard({
   onVariableChange,
 }: MapPreviewCardProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const backendPngUrl = hydroApi.getMapPngUrl(parcelaId, variable);
+  const [backendPngUrl, setBackendPngUrl] = useState<string | null>(null);
+  const [mapError, setMapError] = useState<string>('');
+  const apiConfigured = isApiConfigured();
   const meta = VARIABLES_MAPA[variable];
 
   useEffect(() => {
-    if (backendPngUrl) return;
+    if (!apiConfigured) {
+      setBackendPngUrl(null);
+      setMapError('');
+      return;
+    }
+
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    setMapError('');
+
+    hydroApi
+      .fetchMapPngBlobUrl(parcelaId, variable)
+      .then((url) => {
+        if (cancelled) {
+          if (url) URL.revokeObjectURL(url);
+          return;
+        }
+        objectUrl = url;
+        setBackendPngUrl(url);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setBackendPngUrl(null);
+          setMapError(err instanceof Error ? err.message : 'No se pudo cargar el mapa.');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [apiConfigured, parcelaId, variable]);
+
+  useEffect(() => {
+    if (apiConfigured || backendPngUrl) return;
     const canvas = canvasRef.current;
     const matrix = model3D.capas?.[variable] ?? model3D.z;
     if (!canvas || !matrix || matrix.length === 0) return;
@@ -105,7 +143,12 @@ export function MapPreviewCard({
 
   const handleDownloadPng = () => {
     if (backendPngUrl) {
-      window.open(backendPngUrl, '_blank', 'noopener');
+      const a = document.createElement('a');
+      a.href = backendPngUrl;
+      a.download = `mapa_${variable}_${parcelaId}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
       return;
     }
     const canvas = canvasRef.current;
@@ -158,7 +201,9 @@ export function MapPreviewCard({
       </div>
 
       <div className="raster-preview">
-        {backendPngUrl ? (
+        {mapError ? (
+          <div className="alert alert-error">{mapError}</div>
+        ) : backendPngUrl ? (
           <img
             src={backendPngUrl}
             alt={`Mapa de ${meta.titulo}`}

@@ -5,20 +5,32 @@ import { ROLES_INFO } from '../data/constants';
 import type { UserRole } from '../types/hydro';
 
 export function LoginPage() {
-  const { loginAsDemoRole, apiConnected } = useApp();
-  const [email, setEmail] = useState('admin@hydroagro.mx');
-  const [password, setPassword] = useState('••••••••');
+  const { login, loginAsDemoRole, apiConnected } = useApp();
+  const [email, setEmail] = useState(apiConnected ? '' : 'admin@hydroagro.mx');
+  const [password, setPassword] = useState(apiConnected ? '' : '••••••••');
   const [selectedRole, setSelectedRole] = useState<UserRole>('administrador');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!email.trim() || !password.trim()) {
       setError('Ingresa correo y contraseña.');
       return;
     }
     setError('');
-    loginAsDemoRole(selectedRole, email);
+    if (!apiConnected) {
+      loginAsDemoRole(selectedRole, email);
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await login(email.trim(), password);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo iniciar sesión.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -39,7 +51,7 @@ export function LoginPage() {
         {!apiConnected && (
           <div className="alert alert-info" style={{ marginBottom: 16 }}>
             <span>
-              <b>Modo Demo (Frontend Persona C):</b> El backend de Persona A aún no está conectado; puedes ingresar con cualquier rol para probar pantallas, mapas, 3D, gráficas y exportaciones.
+              <b>Modo Demo:</b> El backend aún no está conectado; puedes ingresar con cualquier rol para probar pantallas, mapas, 3D, gráficas y exportaciones.
             </span>
           </div>
         )}
@@ -59,6 +71,7 @@ export function LoginPage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="usuario@hydroagro.mx"
+              autoComplete="email"
             />
           </div>
           <div className="field">
@@ -68,45 +81,55 @@ export function LoginPage() {
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
             />
           </div>
-          <div className="field">
-            <label htmlFor="login-role">Rol de prueba (Demo)</label>
-            <select
-              id="login-role"
-              value={selectedRole}
-              onChange={(e) => setSelectedRole(e.target.value as UserRole)}
-            >
-              {(Object.keys(ROLES_INFO) as UserRole[]).map((rol) => (
-                <option key={rol} value={rol}>
-                  {ROLES_INFO[rol].label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <button type="submit" className="btn btn-primary" style={{ width: '100%', marginTop: 6 }}>
+          {!apiConnected && (
+            <div className="field">
+              <label htmlFor="login-role">Rol de prueba (Demo)</label>
+              <select
+                id="login-role"
+                value={selectedRole}
+                onChange={(e) => setSelectedRole(e.target.value as UserRole)}
+              >
+                {(Object.keys(ROLES_INFO) as UserRole[]).map((rol) => (
+                  <option key={rol} value={rol}>
+                    {ROLES_INFO[rol].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <button
+            type="submit"
+            className="btn btn-primary"
+            style={{ width: '100%', marginTop: 6 }}
+            disabled={submitting}
+          >
             <LogIn size={16} />
-            Iniciar sesión
+            {submitting ? 'Iniciando sesión...' : 'Iniciar sesión'}
           </button>
         </form>
 
-        <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
-          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8, fontWeight: 600 }}>
-            Acceso rápido por rol (RF-11.3):
+        {!apiConnected && (
+          <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8, fontWeight: 600 }}>
+              Acceso rápido por rol (RF-11.3):
+            </div>
+            <div className="btn-group">
+              {(Object.keys(ROLES_INFO) as UserRole[]).map((rol) => (
+                <button
+                  key={rol}
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => loginAsDemoRole(rol)}
+                >
+                  {ROLES_INFO[rol].label}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="btn-group">
-            {(Object.keys(ROLES_INFO) as UserRole[]).map((rol) => (
-              <button
-                key={rol}
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => loginAsDemoRole(rol)}
-              >
-                {ROLES_INFO[rol].label}
-              </button>
-            ))}
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );
